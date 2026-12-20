@@ -52,7 +52,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "ua.gardenapple.itchupdater"
+        applicationId = "com.example.mitch.cheats"
         minSdk = 21
         targetSdk = 34
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
