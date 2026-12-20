@@ -16,6 +16,29 @@ class MitchWebView @JvmOverloads constructor(
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) {
+            val scripts = listOf(
+                "cheats/choicescript.js",
+                "cheats/sugarcube.js",
+                "cheats/harlowe.js"
+            )
+            for (path in scripts) {
+                try {
+                    val js = context.assets.open(path).bufferedReader().use { it.readText() }
+                    val wrapped = "window.addEventListener('DOMContentLoaded',function(){$js});"
+                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        wrapped,
+                        setOf("*")
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     val contentWidth: Float
