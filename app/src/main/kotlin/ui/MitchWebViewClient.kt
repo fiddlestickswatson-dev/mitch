@@ -70,4 +70,22 @@ open class MitchWebViewClient : WebViewClient() {
         }
         return null
     }
+
+    override fun onPageFinished(view: WebView?, url: String?) {
+        super.onPageFinished(view, url)
+        view?.let { webView ->
+            val scripts = listOf(
+                "cheats/choicescript.js",
+                "cheats/sugarcube.js",
+                "cheats/harlowe.js"
+            )
+            for (path in scripts) {
+                try {
+                    val js = webView.context.assets.open(path).bufferedReader().use { it.readText() }
+                    webView.evaluateJavascript(js, null)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 }
