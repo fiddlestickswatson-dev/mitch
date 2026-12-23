@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.AttributeSet
 import android.webkit.WebView
 
-
 /**
  * A hacky workaround to expose the content width
  */
@@ -28,8 +27,17 @@ class MitchWebView @JvmOverloads constructor(
             )
             for (path in scripts) {
                 try {
-                    val js = context.assets.open(path).bufferedReader().use { it.readText() }
-                    val wrapped = "if(document.readyState==='loading'){window.addEventListener('DOMContentLoaded',function(){$js});}else{$js}"
+                    val raw = context.assets.open(path).bufferedReader().use { it.readText() }
+                    val js = raw.replace(
+                        Regex("//\\s*==UserScript==[\\s\\S]*?//\\s*==/UserScript=="),
+                        ""
+                    )
+                    val wrapped = buildString {
+                        append("(function(){function __run(){try{\n")
+                        append(js)
+                        append("\n}catch(e){console.error('CheatInjectError',e);}}")
+                        append("if(document.readyState==='loading'){window.addEventListener('DOMContentLoaded',__run);}else{__run();}})();")
+                    }
                     androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                         this,
                         wrapped,
@@ -47,10 +55,10 @@ class MitchWebView @JvmOverloads constructor(
     fun redirectBlobUrlToDataUrl(blobUrl: String, fileName: String) {
         evaluateJavascript("""
             fetch("$blobUrl").then(r => r.blob()).then(blob => {
-                // https://stackoverflow.com/a/30407959/5701177
+                // https://stackoverflow.com
                 var reader = new FileReader();
                 reader.onload = function(e) {
-                    // https://stackoverflow.com/a/15832662/5701177
+                    // https://stackoverflow.com
                     var link = document.createElement("a");
                     link.download = "$fileName";
                     link.href = e.target.result;
