@@ -1,4 +1,3 @@
-(function () {
   if (typeof window === "undefined" || typeof document === "undefined") return;
   if (window.__csNativeToolsMounted) return;
 
@@ -11,10 +10,8 @@
   }
 
   if (!boot()) {
-    var tries = 0;
     var timer = setInterval(function () {
-      tries++;
-      if (boot() || tries > 40) clearInterval(timer);
+      if (boot()) clearInterval(timer);
     }, 500);
   }
 
