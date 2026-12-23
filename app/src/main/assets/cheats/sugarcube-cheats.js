@@ -1,55 +1,57 @@
+// ==UserScript==
+// @name         Twine SugarCube Native Tools & Stat Editor
+// @namespace    local.twine.tools
+// @version      2.0
+// @description  Injects a native-styled Tools button into SugarCube's sidebar with a live $variable editor, passage code viewer, visited progress tracker, and skip-to-passage warp.
+// @include      /^https?://([^/]+\.)*itch\.io//
+// @include      /^https?://([^/]+\.)*itch\.zone//
+// @include      /^https?://([^/]+\.)*hwcdn\.net//
+// @include      /^https?://([^/]+\.)*neocities\.org//
+// @include      /^https?://([^/]+\.)*ifarchive\.org//
+// @include      /^https?://([^/]+\.)*borogove\.io//
+// @include      /^https?://([^/]+\.)*ifdb\.org//
+// @include      /^https?://([^/]+\.)*textadventures\.co\.uk//
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
 (function () {
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  if (window.__twineNativeToolsMounted) return;
+  if (window.__scNativeToolsMounted) return;
 
-  function getSugarCubeVars() {
+  function getVars() {
     if (window.SugarCube && window.SugarCube.State && window.SugarCube.State.variables) {
       return window.SugarCube.State.variables;
     }
     return null;
   }
 
-  function getHarloweState() {
-    if (window.State && window.State.variables && typeof window.State.variables === "object") {
-      return window.State;
-    }
-    if (window.Harlowe && window.Harlowe.State && window.Harlowe.State.variables) {
-      return window.Harlowe.State;
-    }
-    return null;
-  }
-
-  function detectEngine() {
-    if (getSugarCubeVars()) return "sugarcube";
-    if (getHarloweState() || document.querySelector("tw-story")) return "harlowe";
-    return null;
-  }
-
   function boot() {
-    var engine = detectEngine();
-    if (!engine) return false;
-    if (window.__twineNativeToolsMounted) return true;
-    window.__twineNativeToolsMounted = true;
-    mountTwineTools(engine);
+    if (!getVars()) return false;
+    if (window.__scNativeToolsMounted) return true;
+    window.__scNativeToolsMounted = true;
+    mountSugarCubeTools();
     return true;
   }
 
   if (!boot()) {
+    var tries = 0;
     var timer = setInterval(function () {
-      if (boot()) clearInterval(timer);
+      tries++;
+      if (boot() || tries > 40) clearInterval(timer);
     }, 500);
   }
 
-  function mountTwineTools(engine) {
+  function mountSugarCubeTools() {
     var idSlug = (location.pathname + "_" + (document.title || "default"))
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_");
-    var VISITED_KEY = "twine_visited_" + idSlug;
+    var VISITED_KEY = "sc_visited_" + idSlug;
     var statusToast = "";
 
     function setStatus(msg) {
       statusToast = msg || "";
-      var el = document.getElementById("twine-tools-toast");
+      var el = document.getElementById("sc-tools-toast");
       if (el) el.textContent = statusToast;
     }
 
@@ -58,7 +60,7 @@
         var parsed = JSON.parse(localStorage.getItem(VISITED_KEY) || "[]");
         return Array.isArray(parsed) ? parsed : [];
       } catch (e) {
-        return Array.isArray(window.__twineMemVisited) ? window.__twineMemVisited : [];
+        return Array.isArray(window.__scMemVisited) ? window.__scMemVisited : [];
       }
     }
 
@@ -67,7 +69,7 @@
       var list = readVisited();
       if (list.indexOf(name) === -1) {
         list.push(name);
-        window.__twineMemVisited = list;
+        window.__scMemVisited = list;
         try {
           localStorage.setItem(VISITED_KEY, JSON.stringify(list));
         } catch (e) {}
@@ -77,7 +79,7 @@
 
     function resetVisited(keepCurrent) {
       var next = keepCurrent ? [keepCurrent] : [];
-      window.__twineMemVisited = next;
+      window.__scMemVisited = next;
       try {
         localStorage.setItem(VISITED_KEY, JSON.stringify(next));
       } catch (e) {}
@@ -90,14 +92,7 @@
 
     function isHelperPassage(name, tags) {
       var t = " " + (tags || "").toLowerCase() + " ";
-      if (
-        t.indexOf(" widget ") !== -1 ||
-        t.indexOf(" stylesheet ") !== -1 ||
-        t.indexOf(" script ") !== -1 ||
-        t.indexOf(" startup ") !== -1 ||
-        t.indexOf(" header ") !== -1 ||
-        t.indexOf(" footer ") !== -1
-      ) {
+      if (t.indexOf(" widget ") !== -1 || t.indexOf(" stylesheet ") !== -1 || t.indexOf(" script ") !== -1) {
         return true;
       }
       return /^(Story|Passage)[A-Z]/.test(name || "");
@@ -119,79 +114,20 @@
     }
 
     function getActivePassage() {
-      if (engine === "sugarcube") {
-        return (window.SugarCube && window.SugarCube.State && window.SugarCube.State.passage) || "";
-      }
-      var hs = getHarloweState();
-      if (hs && typeof hs.passage === "string") return hs.passage;
-      var twp = document.querySelector("tw-passage");
-      if (twp && twp.getAttribute("name")) return twp.getAttribute("name");
-      return "";
+      return (window.SugarCube && window.SugarCube.State && window.SugarCube.State.passage) || "";
     }
 
     function jumpToPassage(passageName) {
       if (!passageName) return false;
-      if (engine === "sugarcube") {
-        var sc = window.SugarCube;
-        if (sc && sc.Engine && typeof sc.Engine.play === "function") {
-          sc.Engine.play(passageName);
-          recordVisited(passageName);
-          setStatus("Warped to " + passageName);
-          return true;
-        }
-        alert("SugarCube Engine.play is not available on this page.");
-        return false;
-      }
-
-      var eng = (window.Harlowe && window.Harlowe.Engine) || window.Engine;
-      if (eng && typeof eng.goToPassage === "function") {
-        eng.goToPassage(passageName);
+      var sc = window.SugarCube;
+      if (sc && sc.Engine && typeof sc.Engine.play === "function") {
+        sc.Engine.play(passageName);
         recordVisited(passageName);
         setStatus("Warped to " + passageName);
         return true;
       }
-      if (eng && typeof eng.play === "function") {
-        eng.play(passageName);
-        recordVisited(passageName);
-        setStatus("Warped to " + passageName);
-        return true;
-      }
-      alert("Harlowe Engine.goToPassage is not exposed in this build.");
+      alert("SugarCube Engine.play is not available on this page.");
       return false;
-    }
-
-    function getVarsObject() {
-      if (engine === "sugarcube") return getSugarCubeVars();
-      var hs = getHarloweState();
-      return hs ? hs.variables : null;
-    }
-
-    function getVarEntries() {
-      var vars = getVarsObject();
-      if (!vars) return [];
-      var entries = [];
-      if (vars instanceof Map) {
-        vars.forEach(function (val, key) {
-          entries.push({
-            key: String(key),
-            val: val,
-            set: function (next) { vars.set(key, next); }
-          });
-        });
-      } else {
-        Object.keys(vars).sort().forEach(function (key) {
-          if (key.indexOf("TwineScript") === 0) return;
-          entries.push({
-            key: key,
-            val: vars[key],
-            set: function (next) { vars[key] = next; }
-          });
-        });
-      }
-      entries.sort(function (a, b) {
-        return a.key.localeCompare(b.key);
-      });
-      return entries;
     }
 
     function collectStringSuggestions(key, currentVal) {
@@ -207,55 +143,38 @@
 
       var passages = collectPassages();
       if (!passages.length) return list;
+
       var esc = escapeRegExp(key);
+      var setRe = new RegExp("<<set\\s+\\$" + esc + "\\s+(?:to|=)\\s+(['\"])([^'\"]*)\\1", "g");
+      var widgetRe = new RegExp("<<(?:listbox|cycle)\\s+(['\"])\\$" + esc + "\\1[^>]*>>([\\s\\S]*?)<</(?:listbox|cycle)>>", "g");
+      var optRe = /<<option\s+(['"])([^'"]*)\1/g;
 
-      if (engine === "sugarcube") {
-        var setRe = new RegExp("<<set\\s+\\$" + esc + "\\s+(?:to|=)\\s+(['\"])([^'\"]*)\\1", "g");
-        var widgetRe = new RegExp("<<(?:listbox|cycle)\\s+(['\"])\\$" + esc + "\\1[^>]*>>([\\s\\S]*?)<</(?:listbox|cycle)>>", "g");
-        var optRe = /<<option\s+(['"])([^'"]*)\1/g;
-
-        passages.forEach(function (p) {
-          var m;
-          setRe.lastIndex = 0;
-          while ((m = setRe.exec(p.text)) !== null) add(m[2]);
-          widgetRe.lastIndex = 0;
-          while ((m = widgetRe.exec(p.text)) !== null) {
-            var body = m[2];
-            var om;
-            optRe.lastIndex = 0;
-            while ((om = optRe.exec(body)) !== null) add(om[2]);
+      passages.forEach(function (p) {
+        var m;
+        setRe.lastIndex = 0;
+        while ((m = setRe.exec(p.text)) !== null) {
+          add(m[2]);
+        }
+        widgetRe.lastIndex = 0;
+        while ((m = widgetRe.exec(p.text)) !== null) {
+          var body = m[2];
+          var om;
+          optRe.lastIndex = 0;
+          while ((om = optRe.exec(body)) !== null) {
+            add(om[2]);
           }
-        });
-      } else {
-        var hSetRe = new RegExp("\\(set:\\s*\\$" + esc + "\\s+to\\s+(['\"])([^'\"]*)\\1\\)", "g");
-        var hDropRe = new RegExp("\\((?:dropdown|cycling-link):[^)]*bind\\s+\\$" + esc + "\\s*,([^)]+)\\)", "g");
-        var strLitRe = /(['"])([^'"]*)\1/g;
-
-        passages.forEach(function (p) {
-          var m;
-          hSetRe.lastIndex = 0;
-          while ((m = hSetRe.exec(p.text)) !== null) add(m[2]);
-          hDropRe.lastIndex = 0;
-          while ((m = hDropRe.exec(p.text)) !== null) {
-            var args = m[1];
-            var sm;
-            strLitRe.lastIndex = 0;
-            while ((sm = strLitRe.exec(args)) !== null) add(sm[2]);
-          }
-        });
-      }
+        }
+      });
 
       return list;
     }
     function getNativeTheme() {
-      var storyEl = document.querySelector("tw-story") || document.body;
-      var bodyStyle = window.getComputedStyle(storyEl);
+      var bodyStyle = window.getComputedStyle(document.body);
       var bg = bodyStyle.backgroundColor || "";
       var refBtn =
         document.querySelector("#menu-core a") ||
-        document.querySelector("tw-sidebar tw-icon") ||
         document.querySelector("#ui-bar button") ||
-        document.querySelector("tw-link");
+        document.querySelector("#passages button");
       var btnStyle = refBtn ? window.getComputedStyle(refBtn) : null;
       var isLight = false;
       var m = bg.match(/\d+/g);
@@ -293,12 +212,12 @@
     }
 
     function closeToolsModal() {
-      var existing = document.getElementById("twine-native-tools-modal");
+      var existing = document.getElementById("sc-native-tools-modal");
       if (existing) existing.remove();
     }
 
     function openToolsModal(initialTab) {
-      if (document.getElementById("twine-native-tools-modal")) {
+      if (document.getElementById("sc-native-tools-modal")) {
         closeToolsModal();
         return;
       }
@@ -307,7 +226,7 @@
       var currentTab = initialTab || "stats";
 
       var backdrop = document.createElement("div");
-      backdrop.id = "twine-native-tools-modal";
+      backdrop.id = "sc-native-tools-modal";
       backdrop.style.cssText =
         "position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.62);" +
         "display:flex;align-items:center;justify-content:center;padding:10px;box-sizing:border-box;";
@@ -331,8 +250,8 @@
       returnBtn.onclick = closeToolsModal;
 
       var toastEl = document.createElement("span");
-      toastEl.id = "twine-tools-toast";
-      toastEl.textContent = statusToast || ("Engine: " + (engine === "sugarcube" ? "SugarCube" : "Harlowe"));
+      toastEl.id = "sc-tools-toast";
+      toastEl.textContent = statusToast;
       toastEl.style.cssText = "font-size:12px;color:" + theme.accent + ";font-family:monospace;";
 
       topBar.appendChild(returnBtn);
@@ -353,9 +272,9 @@
 
       function renderStatsTab() {
         bodyArea.innerHTML = "";
-        var entries = getVarEntries();
-        if (!getVarsObject()) {
-          bodyArea.textContent = "Twine $variables not ready yet.";
+        var vars = getVars();
+        if (!vars) {
+          bodyArea.textContent = "SugarCube $variables not ready yet.";
           return;
         }
 
@@ -370,9 +289,8 @@
         list.style.cssText = "flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;";
 
         var rows = [];
-        entries.forEach(function (item) {
-          var key = item.key;
-          var val = item.val;
+        Object.keys(vars).sort().forEach(function (key) {
+          var val = vars[key];
           var t = typeof val;
           if (t !== "number" && t !== "string" && t !== "boolean") return;
 
@@ -392,13 +310,13 @@
             input.checked = val;
             input.style.transform = "scale(1.2)";
             input.onchange = function () {
-              item.set(input.checked);
-              setStatus("$" + key + " = " + input.checked);
+              vars[key] = input.checked;
+              setStatus("$" + key + " = " + vars[key]);
             };
             row.appendChild(label);
             row.appendChild(input);
           } else if (t === "string") {
-            var listId = "tw-dl-" + key.replace(/[^a-zA-Z0-9_-]/g, "_");
+            var listId = "sc-dl-" + key.replace(/[^a-zA-Z0-9_-]/g, "_");
             var datalist = document.createElement("datalist");
             datalist.id = listId;
             collectStringSuggestions(key, val).forEach(function (optVal) {
@@ -415,8 +333,8 @@
               "width:160px;padding:5px;background:" + theme.panelBg + ";color:" + theme.text + ";" +
               "border:1px solid " + theme.border + ";border-radius:4px;font-family:monospace;";
             input.onchange = function () {
-              item.set(input.value);
-              setStatus("$" + key + " = " + input.value);
+              vars[key] = input.value;
+              setStatus("$" + key + " = " + vars[key]);
             };
             row.appendChild(label);
             row.appendChild(input);
@@ -429,9 +347,8 @@
               "width:120px;padding:5px;background:" + theme.panelBg + ";color:" + theme.text + ";" +
               "border:1px solid " + theme.border + ";border-radius:4px;font-family:monospace;";
             input.onchange = function () {
-              var num = Number(input.value);
-              item.set(num);
-              setStatus("$" + key + " = " + num);
+              vars[key] = Number(input.value);
+              setStatus("$" + key + " = " + vars[key]);
             };
             row.appendChild(label);
             row.appendChild(input);
@@ -665,88 +582,47 @@
       switchTab(currentTab);
     }
 
-    function ensureFallbackBtn() {
-      if (!document.getElementById("twine-fallback-tools-btn")) {
-        var fb = document.createElement("button");
-        fb.id = "twine-fallback-tools-btn";
-        fb.textContent = "Tools";
-        fb.style.cssText =
-          "position:fixed;top:8px;right:8px;z-index:9998;padding:6px 12px;" +
-          "background:#252932;color:#f1f3f5;border:1px solid #555;border-radius:4px;font:13px Georgia,serif;cursor:pointer;";
-        fb.onclick = function () { openToolsModal("stats"); };
-        document.body.appendChild(fb);
-      }
-    }
-
-    function removeFallbackBtn() {
-      var fbOld = document.getElementById("twine-fallback-tools-btn");
-      if (fbOld) fbOld.remove();
-    }
-
     function injectSidebarButton() {
-      if (engine === "sugarcube") {
-        var menuCore = document.getElementById("menu-core");
-        if (!menuCore) {
-          ensureFallbackBtn();
-          return;
-        }
-        removeFallbackBtn();
-
-        if (!document.getElementById("menu-item-native-tools")) {
-          var li = document.createElement("li");
-          li.id = "menu-item-native-tools";
-
-          var link = document.createElement("a");
-          link.tabIndex = 0;
-          link.setAttribute("role", "button");
-          link.textContent = "Tools";
-          link.title = "Open Twine Tools (Stats, Passages & Skip to Passage)";
-          link.onclick = function (e) {
-            e.preventDefault();
-            openToolsModal("stats");
-          };
-          link.onkeydown = function (e) {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              openToolsModal("stats");
-            }
-          };
-
-          li.appendChild(link);
-          menuCore.appendChild(li);
+      var menuCore = document.getElementById("menu-core");
+      if (!menuCore) {
+        if (!document.getElementById("sc-fallback-tools-btn")) {
+          var fb = document.createElement("button");
+          fb.id = "sc-fallback-tools-btn";
+          fb.textContent = "Tools";
+          fb.style.cssText =
+            "position:fixed;top:8px;right:8px;z-index:9998;padding:6px 12px;" +
+            "background:#252932;color:#f1f3f5;border:1px solid #555;border-radius:4px;font:13px Georgia,serif;cursor:pointer;";
+          fb.onclick = function () { openToolsModal("stats"); };
+          document.body.appendChild(fb);
         }
         return;
       }
 
-      var twSidebar = document.querySelector("tw-sidebar");
-      if (!twSidebar) {
-        ensureFallbackBtn();
-        return;
-      }
-      removeFallbackBtn();
+      var fbOld = document.getElementById("sc-fallback-tools-btn");
+      if (fbOld) fbOld.remove();
 
-      if (!document.getElementById("twine-harlowe-tools-icon")) {
-        var icon = document.createElement("tw-icon");
-        icon.id = "twine-harlowe-tools-icon";
-        icon.tabIndex = 0;
-        icon.setAttribute("role", "button");
-        icon.setAttribute("alt", "Tools");
-        icon.title = "Open Twine Tools (Stats, Passages & Skip to Passage)";
-        icon.textContent = "⚙";
-        icon.style.cssText = "cursor:pointer;display:block;margin-top:8px;opacity:0.65;font-size:1.35em;";
-        icon.onmouseenter = function () { icon.style.opacity = "1"; };
-        icon.onmouseleave = function () { icon.style.opacity = "0.65"; };
-        icon.onclick = function (e) {
+      if (!document.getElementById("menu-item-native-tools")) {
+        var li = document.createElement("li");
+        li.id = "menu-item-native-tools";
+
+        var link = document.createElement("a");
+        link.tabIndex = 0;
+        link.setAttribute("role", "button");
+        link.textContent = "Tools";
+        link.title = "Open SugarCube Tools (Stats, Passages & Skip to Passage)";
+        link.onclick = function (e) {
           e.preventDefault();
           openToolsModal("stats");
         };
-        icon.onkeydown = function (e) {
+        link.onkeydown = function (e) {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             openToolsModal("stats");
           }
         };
-        twSidebar.appendChild(icon);
+
+        li.appendChild(link);
+        menuCore.appendChild(li);
       }
     }
 
