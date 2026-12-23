@@ -29,7 +29,7 @@ class MitchWebView @JvmOverloads constructor(
             for (path in scripts) {
                 try {
                     val js = context.assets.open(path).bufferedReader().use { it.readText() }
-                    val wrapped = "window.addEventListener('DOMContentLoaded',function(){$js});"
+                    val wrapped = "if(document.readyState==='loading'){window.addEventListener('DOMContentLoaded',function(){$js});}else{$js}"
                     androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                         this,
                         wrapped,
