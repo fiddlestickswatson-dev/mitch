@@ -584,20 +584,54 @@
 
     function injectSidebarButton() {
       var menuCore = document.getElementById("menu-core");
-      if (!menuCore) {
-        if (!document.getElementById("sc-fallback-tools-btn")) {
-          var fb = document.createElement("button");
+      var uiBar = document.getElementById("ui-bar");
+      var sidebarVisible = !!(
+        menuCore &&
+        uiBar &&
+        !uiBar.classList.contains("stowed") &&
+        menuCore.offsetParent !== null
+      );
+
+      if (menuCore && !document.getElementById("menu-item-native-tools")) {
+        var li = document.createElement("li");
+        li.id = "menu-item-native-tools";
+
+        var link = document.createElement("a");
+        link.tabIndex = 0;
+        link.setAttribute("role", "button");
+        link.textContent = "Tools";
+        link.title = "Open SugarCube Tools (Stats, Passages & Skip to Passage)";
+        link.onclick = function (e) {
+          e.preventDefault();
+          openToolsModal("stats");
+        };
+        link.onkeydown = function (e) {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openToolsModal("stats");
+          }
+        };
+
+        li.appendChild(link);
+        menuCore.appendChild(li);
+      }
+
+      var fb = document.getElementById("sc-fallback-tools-btn");
+      if (!sidebarVisible) {
+        if (!fb) {
+          fb = document.createElement("button");
           fb.id = "sc-fallback-tools-btn";
           fb.textContent = "Tools";
           fb.style.cssText =
-            "position:fixed;top:8px;right:8px;z-index:9998;padding:6px 12px;" +
-            "background:#252932;color:#f1f3f5;border:1px solid #555;border-radius:4px;font:13px Georgia,serif;cursor:pointer;";
+            "position:fixed;bottom:10px;right:10px;z-index:9998;padding:5px 10px;opacity:0.82;" +
+            "background:#252932;color:#f1f3f5;border:1px solid #555;border-radius:6px;font:12px Georgia,serif;cursor:pointer;";
           fb.onclick = function () { openToolsModal("stats"); };
           document.body.appendChild(fb);
         }
-        return;
+      } else if (fb) {
+        fb.remove();
       }
-
+    }
       var fbOld = document.getElementById("sc-fallback-tools-btn");
       if (fbOld) fbOld.remove();
 
