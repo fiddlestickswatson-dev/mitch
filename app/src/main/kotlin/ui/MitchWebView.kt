@@ -33,10 +33,16 @@ class MitchWebView @JvmOverloads constructor(
                         ""
                     )
                     val wrapped = buildString {
-                        append("(function(){function __run(){try{\n")
+                        append("(function(){")
+                        append("var d=document.createElement('div');")
+                        append("d.style.cssText='position:fixed;bottom:4px;left:4px;z-index:999999;background:#000;color:#0f0;font:11px monospace;padding:2px 6px;pointer-events:none;';")
+                        append("d.textContent='LOADED:$path';")
+                        append("function show(){(document.body||document.documentElement).appendChild(d);}")
+                        append("try{\n")
                         append(js)
-                        append("\n}catch(e){console.error('CheatInjectError',e);}}")
-                        append("if(document.readyState==='loading'){window.addEventListener('DOMContentLoaded',__run);}else{__run();}})();")
+                        append("\n}catch(e){d.style.color='#f55';d.textContent='ERR:$path:'+e.message;}")
+                        append("if(document.readyState==='loading'){window.addEventListener('DOMContentLoaded',show);}else{show();}")
+                        append("})();")
                     }
                     androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
                         this,
