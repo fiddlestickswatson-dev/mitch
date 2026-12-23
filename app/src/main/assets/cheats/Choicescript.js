@@ -1725,7 +1725,66 @@
         if (historyStack.length > MAX_HISTORY) historyStack.shift();
       }
     }, true);
+        function injectHeaderButtons() {
+      var bar = document.getElementById("buttons") ||
+                document.querySelector(".buttonBar") ||
+                document.getElementById("headerLinks");
+      var barVisible = !!(bar && bar.offsetParent !== null);
 
-    injectHeaderButtons();
-  }
+      var fb = document.getElementById("cs-fallback-tools-btn");
+      if (!barVisible) {
+        if (!fb) {
+          fb = document.createElement("button");
+          fb.id = "cs-fallback-tools-btn";
+          fb.textContent = "Tools";
+          fb.style.cssText =
+            "position:fixed;bottom:10px;right:10px;z-index:9998;padding:5px 10px;opacity:0.82;" +
+            "background:#252932;color:#f1f3f5;border:1px solid #555;border-radius:6px;font:12px Georgia,serif;cursor:pointer;";
+          fb.onclick = function () { openToolsModal("saves"); };
+          document.body.appendChild(fb);
+        }
+        return;
+      }
+
+      if (fb) fb.remove();
+
+      var refBtn = document.getElementById("statsButton") || bar.querySelector("button, a");
+
+      var backBtn = document.getElementById("cs-native-back-btn");
+      if (!backBtn) {
+        backBtn = document.createElement("button");
+        backBtn.id = "cs-native-back-btn";
+        backBtn.type = "button";
+        backBtn.textContent = "Back";
+        backBtn.title = "Undo last choice / page";
+        backBtn.onclick = function (e) {
+          e.preventDefault();
+          if (!historyStack.length) {
+            alert("Nothing to step back to yet.");
+            return;
+          }
+          var prev = historyStack.pop();
+          restoreSnapshot(prev);
+        };
+        bar.appendChild(backBtn);
+      }
+      cloneHeaderButtonStyle(backBtn, refBtn);
+      backBtn.style.display = "inline-block";
+
+      var toolsBtn = document.getElementById("cs-native-tools-btn");
+      if (!toolsBtn) {
+        toolsBtn = document.createElement("button");
+        toolsBtn.id = "cs-native-tools-btn";
+        toolsBtn.type = "button";
+        toolsBtn.textContent = "Tools";
+        toolsBtn.title = "Open ChoiceScript Tools (Saves, Stats, Scenes & Offline)";
+        toolsBtn.onclick = function (e) {
+          e.preventDefault();
+          openToolsModal("saves");
+        };
+        bar.appendChild(toolsBtn);
+      }
+      cloneHeaderButtonStyle(toolsBtn, refBtn);
+      toolsBtn.style.display = "inline-block";
+    }
 })();
