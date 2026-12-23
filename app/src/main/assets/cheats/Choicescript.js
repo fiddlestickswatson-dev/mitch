@@ -1,21 +1,44 @@
+// ==UserScript==
+// @name         ChoiceScript Native Tools & Stat Editor
+// @namespace    local.choicescript.tools
+// @version      2.0
+// @description  Injects a native-styled Tools & Back button into ChoiceScript's header bar with a tabbed modal for Save Slots, Live Stat Editor, Scene Jumper, Searchable Code Viewer (IndexedDB), and Standalone Offline HTML Exporter.
+// @include      /^https?:\/\/([^/]+\.)?cogdemos\.ink\//
+// @include      /^https?:\/\/([^/]+\.)?choiceofgames\.com\//
+// @include      /^https?:\/\/([^/]+\.)?hostedgames\.org\//
+// @include      /^https?:\/\/([^/]+\.)?heartschoice\.com\//
+// @include      /^https?:\/\/([^/]+\.)?itch\.io\//
+// @include      /^https?:\/\/([^/]+\.)?itch\.zone\//
+// @include      /^https?:\/\/([^/]+\.)?hwcdn\.net\//
+// @include      /^https?:\/\/([^/]+\.)?neocities\.org\//
+// @include      /^https?:\/\/([^/]+\.)?ifdb\.org\//
+// @include      /^https?:\/\/([^/]+\.)?textadventures\.co\.uk\//
+// @include      /^https?:\/\/([^/]+\.)?ifarchive\.org\//
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  if (window.__csNativeToolsMounted) return;
+  if (window.__csBarMounted) return;
 
   function boot() {
     if (!window.stats || !(window.stats.scene || window.scene)) return false;
-    if (window.__csNativeToolsMounted) return true;
-    window.__csNativeToolsMounted = true;
-    mountChoiceScriptTools();
+    if (window.__csBarMounted) return true;
+    window.__csBarMounted = true;
+    mountTools();
     return true;
   }
 
   if (!boot()) {
+    var tries = 0;
     var timer = setInterval(function () {
-      if (boot()) clearInterval(timer);
+      tries++;
+      if (boot() || tries > 40) clearInterval(timer);
     }, 500);
   }
 
-  function mountChoiceScriptTools() {
+  function mountTools() {
     var idSlug = (location.pathname + "_" + (document.title || "default"))
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_");
@@ -42,7 +65,184 @@
       if (el) el.textContent = statusToast;
     }
 
-    function openCacheDB() {
+    function readOfflineEnabled() {
+      try {
+        return localStorage.getItem(OFFLINE_KEY) === "1";
+      } catch (e) {
+        return !!window.__csOfflineEnabled;
+      }
+    }
+
+    function writeOfflineEnabled(flag) {
+      window.__csOfflineEnabled = !!flag;
+      try {
+        localStorage.setItem(OFFLINE_KEY, flag ? "1" : "0");
+      } catch (e) {}
+    }
+
+    var offlineEnabled = readOfflineEnabled();
+
+    function isSceneViewable(name, visited) {
+      if (!name) return false;
+      if (visited.indexOf(name) !== -1) return true;
+      return (
+        offlineEnabled &&
+        name === "choicescript_stats" &&
+        Array.isArray(memSceneCache[name]) &&
+        memSceneCache[name].length > 0
+      );
+    }
+
+    function isSceneOfflineEligible(name, visited) {
+      if (!name) return false;
+      if (visited.indexOf(name) !== -1) return true;
+      return (
+        offlineEnabled &&
+        PREFETCH_SCENES.indexOf(name) !== -1 &&
+        Array.isArray(memSceneCache[name]) &&
+        memSceneCache[name].length > 0
+      );
+    }
+
+    function fetchSceneText(name) {
+      return new Promise(function (resolve) {
+        if (Array.isArray(memSceneCache[name]) && memSceneCache[name].length) {
+          resolve(memSceneCache[name]);
+          return;
+        }
+        if (window.allScenes && window.allScenes[name] && Array.isArray(window.allScenes[name].lines)) {
+          cacheSceneLines(name, window.allScenes[name].lines);
+          resolve(window.allScenes[name].lines);
+          return;
+        }
+        if (typeof window.fetch !== "function") {
+          resolve(null);
+          return;
+        }
+        var base = location.href.replace(/[?#].*$/, "").replace(/[^/]*$/, "");
+        var urls = [];
+        if (window.__csSceneUrlTemplate) {
+          urls.push(window.__csSceneUrlTemplate.replace("{SCENE}", encodeURIComponent(name)));
+        }
+        urls.push(base + "scenes/" + encodeURIComponent(name) + ".txt");
+        (function tryNext(i) {
+          if (i >= urls.length) {
+            resolve(null);
+            return;
+          }
+          window.fetch(urls[i])
+            .then(function (r) { return r && r.ok ? r.text() : ""; })
+            .then(function (txt) {
+              if (!txt) {
+                tryNext(i + 1);
+                return;
+              }
+              var lines = txt.split(/\r?\n/);
+              cacheSceneLines(name, lines);
+              if (typeof activeModalRefresh === "function") activeModalRefresh();
+              resolve(lines);
+            })
+            .catch(function () { tryNext(i + 1); });
+        })(0);
+      });
+    }
+
+    function prefetchCoreScenes() {
+      if (!offlineEnabled) return;
+      PREFETCH_SCENES.forEach(function (name) {
+        fetchSceneText(name);
+      });
+    }
+
+    function extractSceneNameFromUrl(url) {
+      if (typeof url !== "string") return null;
+      var m = url.match(/([^/?#]+?)\.txt(?:[?#]|$)/i);
+      if (!m) return null;
+      if (/^https?:|^\/|\//.test(url)) {
+        window.__csSceneUrlTemplate = url.replace(
+          /([^/?#]+?)\.txt([?#].*)?$/i,
+          "{SCENE}.txt$2"
+        );
+      }
+      return decodeURIComponent(m[1]);
+    }
+
+    function installNetworkFallback() {
+      if (window.__csOfflineNetHooked) return;
+      window.__csOfflineNetHooked = true;
+
+      if (typeof window.fetch === "function") {
+        var origFetch = window.fetch;
+        window.fetch = function (input) {
+          var url = typeof input === "string" ? input : (input && input.url) || "";
+          var sceneName = extractSceneNameFromUrl(url);
+          if (!offlineEnabled || !sceneName) {
+            return origFetch.apply(this, arguments);
+          }
+          var visited = readVisited();
+          var cached = isSceneOfflineEligible(sceneName, visited) ? memSceneCache[sceneName] : null;
+          if (cached && navigator.onLine === false) {
+            return Promise.resolve(new Response(cached.join("\n"), {
+              status: 200,
+              statusText: "OK",
+              headers: { "Content-Type": "text/plain; charset=utf-8" }
+            }));
+          }
+          return origFetch.apply(this, arguments).catch(function (err) {
+            var v2 = readVisited();
+            var fb = isSceneOfflineEligible(sceneName, v2) ? memSceneCache[sceneName] : null;
+            if (offlineEnabled && fb) {
+              return new Response(fb.join("\n"), {
+                status: 200,
+                statusText: "OK",
+                headers: { "Content-Type": "text/plain; charset=utf-8" }
+              });
+            }
+            throw err;
+          });
+        };
+      }
+
+      if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
+        var origOpen = XMLHttpRequest.prototype.open;
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          this.__csSceneName = extractSceneNameFromUrl(String(url || ""));
+          return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function () {
+          var xhr = this;
+          var sName = xhr.__csSceneName;
+          function fulfillFromCache() {
+            var v2 = readVisited();
+            var fb = isSceneOfflineEligible(sName, v2) ? memSceneCache[sName] : null;
+            if (!fb || xhr.__csFallbackApplied) return false;
+            xhr.__csFallbackApplied = true;
+            var body = fb.join("\n");
+            try {
+              Object.defineProperty(xhr, "status", { configurable: true, value: 200 });
+              Object.defineProperty(xhr, "statusText", { configurable: true, value: "OK" });
+              Object.defineProperty(xhr, "readyState", { configurable: true, value: 4 });
+              Object.defineProperty(xhr, "responseText", { configurable: true, value: body });
+              Object.defineProperty(xhr, "response", { configurable: true, value: body });
+            } catch (e) {}
+            if (typeof xhr.onreadystatechange === "function") xhr.onreadystatechange();
+            if (typeof xhr.onload === "function") xhr.onload();
+            if (typeof xhr.onloadend === "function") xhr.onloadend();
+            return true;
+          }
+          if (offlineEnabled && sName) {
+            if (navigator.onLine === false && fulfillFromCache()) return;
+            xhr.addEventListener("error", fulfillFromCache);
+            xhr.addEventListener("abort", fulfillFromCache);
+            xhr.addEventListener("timeout", fulfillFromCache);
+          }
+          return origSend.apply(this, arguments);
+        };
+      }
+    }
+
+    function openSceneDB() {
       if (idbPromise) return idbPromise;
       idbPromise = new Promise(function (resolve) {
         if (!window.indexedDB) {
@@ -57,12 +257,8 @@
               db.createObjectStore(IDB_STORE);
             }
           };
-          req.onsuccess = function (ev) {
-            resolve(ev.target.result);
-          };
-          req.onerror = function () {
-            resolve(null);
-          };
+          req.onsuccess = function (ev) { resolve(ev.target.result); };
+          req.onerror = function () { resolve(null); };
         } catch (e) {
           resolve(null);
         }
@@ -71,7 +267,7 @@
     }
 
     function idbPutScene(name, lines) {
-      return openCacheDB().then(function (db) {
+      openSceneDB().then(function (db) {
         if (!db) return;
         try {
           var tx = db.transaction(IDB_STORE, "readwrite");
@@ -80,131 +276,124 @@
       });
     }
 
-    function idbLoadGameScenes() {
-      return openCacheDB().then(function (db) {
+    function idbClearGameScenes(keepName, keepLines) {
+      openSceneDB().then(function (db) {
         if (!db) return;
-        return new Promise(function (resolve) {
-          try {
-            var tx = db.transaction(IDB_STORE, "readonly");
-            var store = tx.objectStore(IDB_STORE);
-            var req = store.openCursor();
-            req.onsuccess = function (ev) {
-              var cursor = ev.target.result;
-              if (!cursor) {
-                resolve();
-                return;
+        try {
+          var tx = db.transaction(IDB_STORE, "readwrite");
+          var store = tx.objectStore(IDB_STORE);
+          var range = typeof IDBKeyRange !== "undefined"
+            ? IDBKeyRange.bound(KEY_PREFIX, KEY_PREFIX + "\uffff")
+            : null;
+          var req = store.openCursor(range);
+          req.onsuccess = function (ev) {
+            var cursor = ev.target.result;
+            if (!cursor) {
+              if (keepName && Array.isArray(keepLines) && keepLines.length) {
+                store.put(keepLines, KEY_PREFIX + keepName);
               }
-              var k = String(cursor.key || "");
-              if (k.indexOf(KEY_PREFIX) === 0 && Array.isArray(cursor.value)) {
-                var sceneName = k.slice(KEY_PREFIX.length);
-                if (!Array.isArray(memSceneCache[sceneName])) {
-                  memSceneCache[sceneName] = cursor.value;
-                }
-              }
-              cursor.continue();
-            };
-            req.onerror = function () { resolve(); };
-          } catch (e) {
-            resolve();
-          }
-        });
-      });
-    }
-
-    function idbDeleteGameScenes() {
-      return openCacheDB().then(function (db) {
-        if (!db) return;
-        return new Promise(function (resolve) {
-          try {
-            var tx = db.transaction(IDB_STORE, "readwrite");
-            var store = tx.objectStore(IDB_STORE);
-            var req = store.openCursor();
-            req.onsuccess = function (ev) {
-              var cursor = ev.target.result;
-              if (!cursor) {
-                resolve();
-                return;
-              }
-              if (String(cursor.key || "").indexOf(KEY_PREFIX) === 0) {
-                cursor.delete();
-              }
-              cursor.continue();
-            };
-            req.onerror = function () { resolve(); };
-          } catch (e) {
-            resolve();
-          }
-        });
-      });
-    }
-
-    function migrateLegacyLocalCache() {
-      try {
-        var raw = localStorage.getItem(LEGACY_CACHE_KEY);
-        if (!raw) return;
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          Object.keys(parsed).forEach(function (name) {
-            if (Array.isArray(parsed[name])) {
-              memSceneCache[name] = parsed[name];
-              idbPutScene(name, parsed[name]);
+              return;
             }
-          });
-        }
-        localStorage.removeItem(LEGACY_CACHE_KEY);
-      } catch (e) {}
-    }
-
-    function readOfflineEnabled() {
-      try {
-        return localStorage.getItem(OFFLINE_KEY) === "1";
-      } catch (e) {
-        return !!window.__csMemOfflineEnabled;
-      }
-    }
-
-    function writeOfflineEnabled(flag) {
-      window.__csMemOfflineEnabled = !!flag;
-      try {
-        if (flag) localStorage.setItem(OFFLINE_KEY, "1");
-        else localStorage.removeItem(OFFLINE_KEY);
-      } catch (e) {}
-    }
-
-    var offlineEnabled = readOfflineEnabled();
-
-    function getActiveScene() {
-      return (window.stats && window.stats.scene) || window.scene || null;
-    }
-
-    function clonePlainData(obj) {
-      if (!obj || typeof obj !== "object") return {};
-      var out = {};
-      Object.keys(obj).forEach(function (k) {
-        var v = obj[k];
-        if (v === null || typeof v === "number" || typeof v === "string" || typeof v === "boolean") {
-          out[k] = v;
-        }
+            if (typeof cursor.key === "string" && cursor.key.indexOf(KEY_PREFIX) === 0) {
+              cursor.delete();
+            }
+            cursor.continue();
+          };
+        } catch (e) {}
       });
-      return out;
     }
+
+    function hydrateSceneCache() {
+      try {
+        var legacyRaw = localStorage.getItem(LEGACY_CACHE_KEY);
+        if (legacyRaw) {
+          var legacy = JSON.parse(legacyRaw);
+          if (legacy && typeof legacy === "object" && !Array.isArray(legacy)) {
+            Object.keys(legacy).forEach(function (name) {
+              if (Array.isArray(legacy[name]) && legacy[name].length) {
+                memSceneCache[name] = legacy[name];
+                idbPutScene(name, legacy[name]);
+              }
+            });
+          }
+          localStorage.removeItem(LEGACY_CACHE_KEY);
+        }
+      } catch (e) {}
+
+      openSceneDB().then(function (db) {
+        if (!db) return;
+        try {
+          var tx = db.transaction(IDB_STORE, "readonly");
+          var store = tx.objectStore(IDB_STORE);
+          var range = typeof IDBKeyRange !== "undefined"
+            ? IDBKeyRange.bound(KEY_PREFIX, KEY_PREFIX + "\uffff")
+            : null;
+          var req = store.openCursor(range);
+          req.onsuccess = function (ev) {
+            var cursor = ev.target.result;
+            if (!cursor) {
+              if (typeof activeModalRefresh === "function") activeModalRefresh();
+              return;
+            }
+            if (typeof cursor.key === "string" && cursor.key.indexOf(KEY_PREFIX) === 0) {
+              var sceneName = cursor.key.slice(KEY_PREFIX.length);
+              if (Array.isArray(cursor.value) && !memSceneCache[sceneName]) {
+                memSceneCache[sceneName] = cursor.value;
+              }
+            }
+            cursor.continue();
+          };
+        } catch (e) {}
+      });
+    }
+
+    hydrateSceneCache();
+    installNetworkFallback();
+    if (offlineEnabled) prefetchCoreScenes();
 
     function readAllSaves() {
       try {
-        var parsed = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
-        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        return JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
       } catch (e) {
         return window.__memSaves || {};
       }
     }
 
-    function writeAllSaves(all) {
-      window.__memSaves = all;
+    function writeAllSaves(obj) {
+      window.__memSaves = obj;
       try {
-        localStorage.setItem(STORE_KEY, JSON.stringify(all));
-      } catch (e) {
-        alert("Storage quota full — export your saves as a backup.");
+        localStorage.setItem(STORE_KEY, JSON.stringify(obj));
+      } catch (e) {}
+    }
+
+    function cacheSceneLines(name, lines) {
+      if (!name || !Array.isArray(lines) || !lines.length) return;
+      if (!memSceneCache[name] || memSceneCache[name].length !== lines.length) {
+        var copy = lines.slice();
+        memSceneCache[name] = copy;
+        idbPutScene(name, copy);
       }
+    }
+
+    function clearCachedScenesOnly() {
+      memSceneCache = {};
+      window.__memSceneCache = memSceneCache;
+      idbClearGameScenes(null, null);
+    }
+
+    function getUnlockedSceneLines(name, visited) {
+      if (!isSceneViewable(name, visited)) return null;
+      var active = getActiveScene();
+      if (active && active.name === name && Array.isArray(active.lines)) {
+        cacheSceneLines(name, active.lines);
+        return active.lines;
+      }
+      if (Array.isArray(memSceneCache[name])) return memSceneCache[name];
+      if (window.allScenes && window.allScenes[name] && Array.isArray(window.allScenes[name].lines)) {
+        cacheSceneLines(name, window.allScenes[name].lines);
+        return window.allScenes[name].lines;
+      }
+      return null;
     }
 
     function readVisited() {
@@ -214,72 +403,6 @@
       } catch (e) {
         return Array.isArray(window.__memVisited) ? window.__memVisited : [];
       }
-    }
-
-    function isSceneViewable(name, visited) {
-      if (!name) return false;
-      if (visited.indexOf(name) !== -1) return true;
-      return name === "choicescript_stats" && Array.isArray(memSceneCache[name]);
-    }
-
-    function isSceneOfflineEligible(name, visited) {
-      if (!name) return false;
-      if (visited.indexOf(name) !== -1) return true;
-      return PREFETCH_SCENES.indexOf(name) !== -1 && Array.isArray(memSceneCache[name]);
-    }
-
-    function cacheSceneLines(name, lines) {
-      if (!name || !Array.isArray(lines) || !lines.length) return;
-      var copy = lines.slice();
-      memSceneCache[name] = copy;
-      if (offlineEnabled || isSceneViewable(name, readVisited())) {
-        idbPutScene(name, copy);
-      }
-    }
-
-    function getSceneBaseUrl() {
-      if (typeof window.scenePath === "string" && window.scenePath) {
-        return window.scenePath.replace(/\/?$/, "/");
-      }
-      var path = location.pathname;
-      if (!/\/$/.test(path)) {
-        path = path.replace(/[^/]*$/, "");
-      }
-      return path + "scenes/";
-    }
-
-    function fetchSceneText(name) {
-      if (!name) return Promise.resolve(null);
-      if (Array.isArray(memSceneCache[name]) && memSceneCache[name].length) {
-        return Promise.resolve(memSceneCache[name]);
-      }
-      if (window.allScenes && window.allScenes[name] && Array.isArray(window.allScenes[name].lines)) {
-        cacheSceneLines(name, window.allScenes[name].lines);
-        return Promise.resolve(memSceneCache[name]);
-      }
-      var url = getSceneBaseUrl() + encodeURIComponent(name) + ".txt";
-      return fetch(url, { credentials: "same-origin" })
-        .then(function (resp) {
-          if (!resp.ok) return null;
-          return resp.text();
-        })
-        .then(function (txt) {
-          if (typeof txt !== "string" || !txt.length) return null;
-          var lines = txt.split(/\r?\n/);
-          cacheSceneLines(name, lines);
-          return lines;
-        })
-        .catch(function () {
-          return null;
-        });
-    }
-
-    function prefetchCoreScenes() {
-      PREFETCH_SCENES.forEach(function (name) {
-        fetchSceneText(name).then(function () {
-          if (typeof activeModalRefresh === "function") activeModalRefresh();
-        });
-      });
     }
 
     function recordVisited(name) {
@@ -292,24 +415,11 @@
           localStorage.setItem(VISITED_KEY, JSON.stringify(list));
         } catch (e) {}
       }
-      var s = getActiveScene();
-      if (s && s.name === name && Array.isArray(s.lines)) {
-        cacheSceneLines(name, s.lines);
-      } else if (!Array.isArray(memSceneCache[name])) {
-        fetchSceneText(name).then(function () {
-          if (typeof activeModalRefresh === "function") activeModalRefresh();
-        });
+      var active = getActiveScene();
+      if (active && active.name === name && Array.isArray(active.lines)) {
+        cacheSceneLines(name, active.lines);
       }
       return list;
-    }
-
-    function clearCachedScenesOnly() {
-      memSceneCache = {};
-      window.__memSceneCache = memSceneCache;
-      try {
-        localStorage.removeItem(LEGACY_CACHE_KEY);
-      } catch (e) {}
-      return idbDeleteGameScenes();
     }
 
     function resetVisited(keepCurrent) {
@@ -318,57 +428,77 @@
       try {
         localStorage.setItem(VISITED_KEY, JSON.stringify(next));
       } catch (e) {}
-      return clearCachedScenesOnly().then(function () {
-        if (keepCurrent) recordVisited(keepCurrent);
-        if (offlineEnabled) prefetchCoreScenes();
-        return next;
-      });
+      memSceneCache = {};
+      window.__memSceneCache = memSceneCache;
+      var keepLines = null;
+      if (keepCurrent) {
+        var active = getActiveScene();
+        if (active && active.name === keepCurrent && Array.isArray(active.lines)) {
+          keepLines = active.lines.slice();
+          memSceneCache[keepCurrent] = keepLines;
+        }
+      }
+      idbClearGameScenes(keepCurrent, keepLines);
+      if (offlineEnabled) prefetchCoreScenes();
+      return next;
     }
 
-    function getUnlockedSceneLines(name, visited) {
-      if (!isSceneViewable(name, visited)) return null;
-      var s = getActiveScene();
-      if (s && s.name === name && Array.isArray(s.lines)) {
-        cacheSceneLines(name, s.lines);
-        return s.lines;
-      }
-      if (window.allScenes && window.allScenes[name] && Array.isArray(window.allScenes[name].lines)) {
-        cacheSceneLines(name, window.allScenes[name].lines);
-        return window.allScenes[name].lines;
-      }
-      if (Array.isArray(memSceneCache[name])) {
-        return memSceneCache[name];
-      }
-      return null;
+    function clonePlainData(obj) {
+      var out = {};
+      if (!obj) return out;
+      Object.keys(obj).forEach(function (k) {
+        if (k === "scene") return;
+        var v = obj[k];
+        var t = typeof v;
+        if (t === "string" || t === "number" || t === "boolean" || v === null) {
+          out[k] = v;
+        } else if (Array.isArray(v)) {
+          out[k] = v.filter(function (item) {
+            var it = typeof item;
+            return it === "string" || it === "number" || it === "boolean" || item === null;
+          });
+        }
+      });
+      return out;
+    }
+
+    function getActiveScene() {
+      return (window.stats && window.stats.scene) || window.scene || (window.nav && window.nav.scene) || null;
     }
 
     function collectSceneNames() {
       var seen = {};
-      var list = [];
+      var names = [];
       function add(n) {
-        if (typeof n === "string") {
-          n = n.trim().replace(/\.txt$/i, "");
-          if (n && !seen[n]) {
-            seen[n] = true;
-            list.push(n);
-          }
+        if (typeof n !== "string") return;
+        var clean = n.trim().replace(/\.txt$/i, "");
+        if (clean && !seen[clean]) {
+          seen[clean] = true;
+          names.push(clean);
         }
+      }
+
+      if (window.nav && Array.isArray(window.nav._sceneList)) {
+        window.nav._sceneList.forEach(add);
       }
       if (window.nav && Array.isArray(window.nav.sceneList)) {
         window.nav.sceneList.forEach(add);
       }
-      if (Array.isArray(window.sceneList)) {
-        window.sceneList.forEach(add);
-      }
       if (window.allScenes && typeof window.allScenes === "object") {
         Object.keys(window.allScenes).forEach(add);
       }
-      Object.keys(memSceneCache).forEach(add);
       readVisited().forEach(add);
-      var active = getActiveScene();
-      if (active && active.name) add(active.name);
-      add("choicescript_stats");
-      return list;
+      Object.keys(memSceneCache).forEach(function (n) {
+        if (Array.isArray(memSceneCache[n]) && memSceneCache[n].length) add(n);
+      });
+
+      var s = getActiveScene();
+      if (s && s.name) {
+        add(s.name);
+        recordVisited(s.name);
+      }
+
+      return names;
     }
 
     function extractLabelsFromLines(lines) {
@@ -381,61 +511,53 @@
       return labels;
     }
 
-    function jumpToScene(targetScene, targetLabel) {
-      var s = getActiveScene();
-      if (!s) {
-        setStatus("No active scene found");
-        return Promise.resolve(false);
-      }
-      return fetchSceneText(targetScene).then(function (lines) {
-        var sceneLines = lines;
-        var rawScene = window.allScenes && window.allScenes[targetScene];
-        if (!sceneLines && rawScene && Array.isArray(rawScene.lines)) {
-          sceneLines = rawScene.lines;
-        }
-        if (!Array.isArray(sceneLines) || !sceneLines.length) {
-          alert("Could not load " + targetScene + ".txt");
+    function jumpToScene(targetSceneName, targetLabel) {
+      if (!targetSceneName) return Promise.resolve(false);
+      var snapBefore = captureSnapshot("Before jump");
+      historyStack.push(snapBefore);
+      if (historyStack.length > MAX_HISTORY) historyStack.shift();
+
+      return fetchSceneText(targetSceneName).then(function (lines) {
+        if (!Array.isArray(lines) || !lines.length) {
+          setStatus("Could not load " + targetSceneName + ".txt");
           return false;
         }
-
-        var startLine = 0;
+        var targetLine = 0;
+        var targetIndent = 0;
         if (targetLabel) {
-          var found = extractLabelsFromLines(sceneLines).filter(function (l) {
-            return l.name.toLowerCase() === targetLabel.toLowerCase();
-          });
-          if (found.length) startLine = found[0].lineNum;
+          var labels = extractLabelsFromLines(lines);
+          for (var i = 0; i < labels.length; i++) {
+            if (labels[i].name.toLowerCase() === targetLabel.toLowerCase()) {
+              targetLine = labels[i].lineNum;
+              var lead = (lines[targetLine] || "").match(/^\s*/);
+              targetIndent = lead ? lead[0].length : 0;
+              break;
+            }
+          }
         }
 
-        var textEl = document.getElementById("text");
-        if (textEl) textEl.innerHTML = "";
-
-        s.name = targetScene;
-        s.lines = sceneLines.slice();
-        if (rawScene && rawScene.labels) s.labels = rawScene.labels;
-        s.temps = {};
-        s.lineNum = startLine;
-        s.indent = 0;
-        s.finished = false;
-        s.screenEmpty = true;
-
-        recordVisited(targetScene);
-        if (typeof s.resetPage === "function") {
-          s.resetPage();
-        } else if (typeof s.execute === "function") {
-          s.execute();
+        if (window.allScenes && typeof window.allScenes === "object") {
+          if (!window.allScenes[targetSceneName]) {
+            window.allScenes[targetSceneName] = { lines: lines.slice() };
+          } else {
+            window.allScenes[targetSceneName].lines = lines.slice();
+          }
         }
-        setStatus("Jumped to " + targetScene + (targetLabel ? " *" + targetLabel : ""));
-        return true;
+
+        var ok = restoreSnapshot({
+          sceneName: targetSceneName,
+          lineNum: targetLine,
+          indent: targetIndent,
+          stats: clonePlainData(window.stats),
+          temps: {}
+        });
+
+        if (ok) {
+          setStatus("Jumped to " + targetSceneName + (targetLabel ? " *" + targetLabel : ""));
+        }
+        return ok;
       });
     }
-
-    migrateLegacyLocalCache();
-    idbLoadGameScenes().then(function () {
-      var initScene = getActiveScene();
-      if (initScene && initScene.name) recordVisited(initScene.name);
-      if (offlineEnabled) prefetchCoreScenes();
-      if (typeof activeModalRefresh === "function") activeModalRefresh();
-    });
 
     setInterval(function () {
       var s = getActiveScene();
