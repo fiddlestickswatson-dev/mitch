@@ -1,7 +1,23 @@
+// ==UserScript==
+// @name         Twine SugarCube Native Tools & Stat Editor
+// @namespace    local.twine.tools
+// @version      2.0
+// @description  Injects a native-styled Tools button into SugarCube's sidebar with a live $variable editor, passage code viewer, visited progress tracker, and skip-to-passage warp.
+// @include      /^https?://([^/]+\.)*itch\.io//
+// @include      /^https?://([^/]+\.)*itch\.zone//
+// @include      /^https?://([^/]+\.)*hwcdn\.net//
+// @include      /^https?://([^/]+\.)*neocities\.org//
+// @include      /^https?://([^/]+\.)*ifarchive\.org//
+// @include      /^https?://([^/]+\.)*borogove\.io//
+// @include      /^https?://([^/]+\.)*ifdb\.org//
+// @include      /^https?://([^/]+\.)*textadventures\.co\.uk//
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
 
 (function () {
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  if (window.__scCheatBarMounted) return;
+  if (window.__scNativeToolsMounted) return;
 
   function getVars() {
     if (window.SugarCube && window.SugarCube.State && window.SugarCube.State.variables) {
@@ -12,9 +28,9 @@
 
   function boot() {
     if (!getVars()) return false;
-    if (window.__scCheatBarMounted) return true;
-    window.__scCheatBarMounted = true;
-    mountBar();
+    if (window.__scNativeToolsMounted) return true;
+    window.__scNativeToolsMounted = true;
+    mountSugarCubeTools();
     return true;
   }
 
@@ -26,12 +42,18 @@
     }, 500);
   }
 
-  function mountBar() {
+  function mountSugarCubeTools() {
     var idSlug = (location.pathname + "_" + (document.title || "default"))
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_");
     var VISITED_KEY = "sc_visited_" + idSlug;
-    var POS_KEY = "sc_cheat_bar_pos";
+    var statusToast = "";
+
+    function setStatus(msg) {
+      statusToast = msg || "";
+      var el = document.getElementById("sc-tools-toast");
+      if (el) el.textContent = statusToast;
+    }
 
     function readVisited() {
       try {
@@ -62,21 +84,6 @@
         localStorage.setItem(VISITED_KEY, JSON.stringify(next));
       } catch (e) {}
       return next;
-    }
-
-    function readBarPos() {
-      try {
-        return localStorage.getItem(POS_KEY) === "bottom" ? "bottom" : "top";
-      } catch (e) {
-        return window.__scBarPos === "bottom" ? "bottom" : "top";
-      }
-    }
-
-    function writeBarPos(pos) {
-      window.__scBarPos = pos;
-      try {
-        localStorage.setItem(POS_KEY, pos);
-      } catch (e) {}
     }
 
     function escapeRegExp(str) {
@@ -110,10 +117,18 @@
       return (window.SugarCube && window.SugarCube.State && window.SugarCube.State.passage) || "";
     }
 
-    setInterval(function () {
-      var active = getActivePassage();
-      if (active) recordVisited(active);
-    }, 1500);
+    function jumpToPassage(passageName) {
+      if (!passageName) return false;
+      var sc = window.SugarCube;
+      if (sc && sc.Engine && typeof sc.Engine.play === "function") {
+        sc.Engine.play(passageName);
+        recordVisited(passageName);
+        setStatus("Warped to " + passageName);
+        return true;
+      }
+      alert("SugarCube Engine.play is not available on this page.");
+      return false;
+    }
 
     function collectStringSuggestions(key, currentVal) {
       var seen = {};
@@ -153,373 +168,469 @@
 
       return list;
     }
+    function getNativeTheme() {
+      var bodyStyle = window.getComputedStyle(document.body);
+      var bg = bodyStyle.backgroundColor || "";
+      var refBtn =
+        document.querySelector("#menu-core a") ||
+        document.querySelector("#ui-bar button") ||
+        document.querySelector("#passages button");
+      var btnStyle = refBtn ? window.getComputedStyle(refBtn) : null;
+      var isLight = false;
+      var m = bg.match(/\d+/g);
+      if (m && m.length >= 3) {
+        var lum = (Number(m[0]) * 299 + Number(m[1]) * 587 + Number(m[2]) * 114) / 1000;
+        isLight = lum > 140;
+      }
+      return {
+        isLight: isLight,
+        panelBg: isLight ? "#f4f1ea" : "#181a20",
+        cardBg: isLight ? "#eae5d9" : "#101217",
+        text: isLight ? "#222222" : "#f1f3f5",
+        muted: isLight ? "#5c5850" : "#adb5bd",
+        border: isLight ? "#c5beb0" : "#3b404c",
+        accent: isLight ? "#2b6cb0" : "#63e6be",
+        btnBg:
+          btnStyle && btnStyle.backgroundColor && btnStyle.backgroundColor !== "rgba(0, 0, 0, 0)"
+            ? btnStyle.backgroundColor
+            : isLight
+              ? "#e2dcd0"
+              : "#252932",
+        btnFg: (btnStyle && btnStyle.color) || (isLight ? "#1a1a1a" : "#f1f3f5"),
+        btnBorder: (btnStyle && btnStyle.border) || (isLight ? "1px solid #b8b0a0" : "1px solid #495057"),
+        fontFamily: bodyStyle.fontFamily || "Georgia, serif"
+      };
+    }
 
-    function openCodeModal() {
-      var existing = document.getElementById("sc-code-modal");
-      if (existing) {
-        existing.remove();
+    function styleNativeActionBtn(btn, theme, active) {
+      btn.style.cssText =
+        "padding:6px 12px;border-radius:4px;cursor:pointer;font-family:" + theme.fontFamily + ";font-size:13px;" +
+        "background:" + (active ? theme.accent : theme.btnBg) + ";" +
+        "color:" + (active ? (theme.isLight ? "#fff" : "#111") : theme.btnFg) + ";" +
+        "border:" + (active ? "1px solid " + theme.accent : theme.btnBorder) + ";" +
+        "font-weight:" + (active ? "bold" : "normal") + ";";
+    }
+
+    function closeToolsModal() {
+      var existing = document.getElementById("sc-native-tools-modal");
+      if (existing) existing.remove();
+    }
+
+    function openToolsModal(initialTab) {
+      if (document.getElementById("sc-native-tools-modal")) {
+        closeToolsModal();
         return;
       }
 
-      var passages = collectPassages();
-      var storyPassages = passages.filter(function (p) { return !p.helper; });
-      if (!storyPassages.length) storyPassages = passages;
-      var activePassage = getActivePassage();
-      if (activePassage) recordVisited(activePassage);
+      var theme = getNativeTheme();
+      var currentTab = initialTab || "stats";
+
+      var backdrop = document.createElement("div");
+      backdrop.id = "sc-native-tools-modal";
+      backdrop.style.cssText =
+        "position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.62);" +
+        "display:flex;align-items:center;justify-content:center;padding:10px;box-sizing:border-box;";
+      backdrop.onclick = function (e) {
+        if (e.target === backdrop) closeToolsModal();
+      };
 
       var modal = document.createElement("div");
-      modal.id = "sc-code-modal";
       modal.style.cssText =
-        "position:fixed;inset:12px;z-index:99999;background:#16181d;color:#f1f3f5;" +
-        "border:1px solid #444;border-radius:8px;display:flex;flex-direction:column;gap:8px;padding:12px;font-family:monospace;";
+        "width:100%;max-width:740px;height:88vh;max-height:760px;background:" + theme.panelBg + ";" +
+        "color:" + theme.text + ";border:1px solid " + theme.border + ";border-radius:8px;" +
+        "display:flex;flex-direction:column;gap:10px;padding:14px;box-sizing:border-box;" +
+        "box-shadow:0 12px 32px rgba(0,0,0,0.45);font-family:" + theme.fontFamily + ";";
 
-      var top = document.createElement("div");
-      top.style.cssText = "display:flex;gap:8px;align-items:center;";
+      var topBar = document.createElement("div");
+      topBar.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;";
 
-      var select = document.createElement("select");
-      select.style.cssText = "flex:1;min-width:0;padding:6px;background:#23262e;color:#fff;border:1px solid #555;";
+      var returnBtn = document.createElement("button");
+      returnBtn.textContent = "Return to the Game";
+      styleNativeActionBtn(returnBtn, theme, true);
+      returnBtn.onclick = closeToolsModal;
 
-      var closeBtn = document.createElement("button");
-      closeBtn.textContent = "Close";
-      closeBtn.style.cssText = "padding:6px 10px;";
-      closeBtn.onclick = function () { modal.remove(); };
+      var toastEl = document.createElement("span");
+      toastEl.id = "sc-tools-toast";
+      toastEl.textContent = statusToast;
+      toastEl.style.cssText = "font-size:12px;color:" + theme.accent + ";font-family:monospace;";
 
-      top.appendChild(select);
-      top.appendChild(closeBtn);
+      topBar.appendChild(returnBtn);
+      topBar.appendChild(toastEl);
 
-      var progressRow = document.createElement("div");
-      progressRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#b8c0cc;";
-      var progressMeta = document.createElement("span");
-      var resetBtn = document.createElement("button");
-      resetBtn.textContent = "Reset visited";
-      resetBtn.style.cssText = "padding:2px 8px;font-size:11px;";
-      resetBtn.onclick = function () {
-        if (confirm("Reset visited passage progress for this game?")) {
-          resetVisited(activePassage);
-          renderProgress();
-          statusEl.textContent = "Visited passages reset";
+      var tabRow = document.createElement("div");
+      tabRow.style.cssText =
+        "display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid " + theme.border + ";padding-bottom:8px;";
+
+      var tabDefs = [
+        { id: "stats", label: "Stats ($vars)" },
+        { id: "passages", label: "Passages & Jump" }
+      ];
+      var tabButtons = {};
+
+      var bodyArea = document.createElement("div");
+      bodyArea.style.cssText = "flex:1;overflow:auto;display:flex;flex-direction:column;gap:10px;min-height:0;";
+
+      function renderStatsTab() {
+        bodyArea.innerHTML = "";
+        var vars = getVars();
+        if (!vars) {
+          bodyArea.textContent = "SugarCube $variables not ready yet.";
+          return;
         }
-      };
-      progressRow.appendChild(progressMeta);
-      progressRow.appendChild(resetBtn);
 
-      var progressTrack = document.createElement("div");
-      progressTrack.style.cssText =
-        "width:100%;height:6px;background:#262a33;border-radius:3px;overflow:hidden;";
-      var progressFill = document.createElement("div");
-      progressFill.style.cssText = "height:100%;background:#63e6be;width:0%;";
-      progressTrack.appendChild(progressFill);
+        var searchInput = document.createElement("input");
+        searchInput.type = "search";
+        searchInput.placeholder = "Filter $variables...";
+        searchInput.style.cssText =
+          "width:100%;box-sizing:border-box;padding:8px;background:" + theme.cardBg + ";color:" + theme.text + ";" +
+          "border:1px solid " + theme.border + ";border-radius:6px;font-family:monospace;font-size:13px;";
 
-      var chipBox = document.createElement("div");
-      chipBox.style.cssText =
-        "max-height:96px;overflow:auto;padding:6px 8px;background:#0e1014;border:1px solid #333;" +
-        "display:flex;flex-wrap:wrap;gap:6px;font-size:11px;";
+        var list = document.createElement("div");
+        list.style.cssText = "flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;";
 
-      function renderProgress() {
-        var visited = readVisited();
-        var total = storyPassages.length || 1;
-        var seenCount = storyPassages.filter(function (p) { return visited.indexOf(p.name) !== -1; }).length;
-        var pct = Math.round((seenCount / total) * 100);
-        progressMeta.textContent =
-          "Passages: " + seenCount + "/" + total + " visited (" + pct + "%) | Now: " + (activePassage || "?");
-        progressFill.style.width = pct + "%";
+        var rows = [];
+        Object.keys(vars).sort().forEach(function (key) {
+          var val = vars[key];
+          var t = typeof val;
+          if (t !== "number" && t !== "string" && t !== "boolean") return;
 
-        chipBox.innerHTML = "";
-        storyPassages.forEach(function (p, idx) {
-          var chip = document.createElement("span");
-          var isCurrent = p.name === activePassage;
-          var isSeen = visited.indexOf(p.name) !== -1;
-          chip.textContent = (idx + 1) + ". " + p.name + (isCurrent ? " [HERE]" : isSeen ? " [✓]" : "");
-          chip.style.cssText =
-            "padding:2px 6px;border-radius:4px;cursor:pointer;border:1px solid " +
-            (isCurrent ? "#63e6be" : isSeen ? "#4c6ef5" : "#444") +
-            ";color:" + (isCurrent ? "#63e6be" : isSeen ? "#bac8ff" : "#868e96") + ";";
-          chip.onclick = function () {
-            select.value = p.name;
-            renderPassageText();
-          };
-          chipBox.appendChild(chip);
-        });
-      }
+          var row = document.createElement("div");
+          row.style.cssText =
+            "display:flex;align-items:center;gap:8px;padding:6px 8px;" +
+            "background:" + theme.cardBg + ";border:1px solid " + theme.border + ";border-radius:4px;";
 
-      var searchInput = document.createElement("input");
-      searchInput.type = "search";
-      searchInput.placeholder = "Search all passages (filters dropdown & lines)...";
-      searchInput.style.cssText =
-        "width:100%;box-sizing:border-box;padding:6px 8px;background:#0e1014;color:#fff;" +
-        "border:1px solid #555;font-family:monospace;font-size:12px;";
+          var label = document.createElement("span");
+          label.textContent = "$" + key;
+          label.style.cssText = "flex:1;font-family:monospace;font-size:13px;word-break:break-word;";
 
-      var pre = document.createElement("pre");
-      pre.style.cssText =
-        "flex:1;overflow:auto;margin:0;padding:10px;background:#0e1014;white-space:pre-wrap;word-break:break-word;font-size:12px;";
+          var input;
+          if (t === "boolean") {
+            input = document.createElement("input");
+            input.type = "checkbox";
+            input.checked = val;
+            input.style.transform = "scale(1.2)";
+            input.onchange = function () {
+              vars[key] = input.checked;
+              setStatus("$" + key + " = " + vars[key]);
+            };
+            row.appendChild(label);
+            row.appendChild(input);
+          } else if (t === "string") {
+            var listId = "sc-dl-" + key.replace(/[^a-zA-Z0-9_-]/g, "_");
+            var datalist = document.createElement("datalist");
+            datalist.id = listId;
+            collectStringSuggestions(key, val).forEach(function (optVal) {
+              var opt = document.createElement("option");
+              opt.value = optVal;
+              datalist.appendChild(opt);
+            });
 
-      function renderPassageText() {
-        var chosen = null;
-        for (var i = 0; i < passages.length; i++) {
-          if (passages[i].name === select.value) {
-            chosen = passages[i];
-            break;
+            input = document.createElement("input");
+            input.type = "text";
+            input.setAttribute("list", listId);
+            input.value = val;
+            input.style.cssText =
+              "width:160px;padding:5px;background:" + theme.panelBg + ";color:" + theme.text + ";" +
+              "border:1px solid " + theme.border + ";border-radius:4px;font-family:monospace;";
+            input.onchange = function () {
+              vars[key] = input.value;
+              setStatus("$" + key + " = " + vars[key]);
+            };
+            row.appendChild(label);
+            row.appendChild(input);
+            row.appendChild(datalist);
+          } else {
+            input = document.createElement("input");
+            input.type = "number";
+            input.value = String(val);
+            input.style.cssText =
+              "width:120px;padding:5px;background:" + theme.panelBg + ";color:" + theme.text + ";" +
+              "border:1px solid " + theme.border + ";border-radius:4px;font-family:monospace;";
+            input.onchange = function () {
+              vars[key] = Number(input.value);
+              setStatus("$" + key + " = " + vars[key]);
+            };
+            row.appendChild(label);
+            row.appendChild(input);
           }
-        }
-        if (!chosen) {
-          pre.textContent = "No matching passage.";
-          return;
-        }
-        var q = searchInput.value.trim().toLowerCase();
-        if (!q) {
-          pre.textContent = chosen.text;
-          return;
-        }
-        var matchedLines = chosen.text.split(/\r?\n/).filter(function (line) {
-          return line.toLowerCase().indexOf(q) !== -1;
-        });
-        pre.textContent = matchedLines.length
-          ? matchedLines.join("\n")
-          : "(No line matches inside \"" + chosen.name + "\"; matched passage title.)";
-      }
 
-      function populateDropdown(preferredName) {
-        var q = searchInput.value.trim().toLowerCase();
-        var filtered = passages.filter(function (p) {
-          return !q || p.name.toLowerCase().indexOf(q) !== -1 || p.text.toLowerCase().indexOf(q) !== -1;
+          list.appendChild(row);
+          rows.push({ key: key.toLowerCase(), row: row });
         });
-        select.innerHTML = "";
-        filtered.forEach(function (p) {
+
+        searchInput.oninput = function () {
+          var q = searchInput.value.trim().toLowerCase().replace(/^\$/, "");
+          rows.forEach(function (entry) {
+            entry.row.style.display = !q || entry.key.indexOf(q) !== -1 ? "flex" : "none";
+          });
+        };
+
+        bodyArea.appendChild(searchInput);
+        bodyArea.appendChild(list);
+      }
+      function renderPassagesTab() {
+        bodyArea.innerHTML = "";
+        var passages = collectPassages();
+        var storyPassages = passages.filter(function (p) { return !p.helper; });
+        if (!storyPassages.length) storyPassages = passages;
+        var activePassage = getActivePassage();
+        if (activePassage) recordVisited(activePassage);
+
+        var jumpBox = document.createElement("div");
+        jumpBox.style.cssText =
+          "display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px;" +
+          "background:" + theme.cardBg + ";border:1px solid " + theme.border + ";border-radius:6px;";
+
+        var jumpLabel = document.createElement("span");
+        jumpLabel.textContent = "Skip to passage:";
+        jumpLabel.style.cssText = "font-size:12px;font-weight:bold;";
+
+        var jumpSelect = document.createElement("select");
+        jumpSelect.style.cssText =
+          "flex:1;min-width:150px;padding:5px;background:" + theme.panelBg + ";color:" + theme.text + ";" +
+          "border:1px solid " + theme.border + ";border-radius:4px;font-family:monospace;";
+
+        passages.forEach(function (p) {
           var opt = document.createElement("option");
           opt.value = p.name;
-          opt.textContent = p.name;
-          select.appendChild(opt);
+          opt.textContent = p.name + (p.helper ? " [helper]" : "");
+          jumpSelect.appendChild(opt);
         });
-        if (preferredName && filtered.some(function (p) { return p.name === preferredName; })) {
-          select.value = preferredName;
-        }
-        renderPassageText();
-      }
+        if (activePassage) jumpSelect.value = activePassage;
 
-      select.onchange = renderPassageText;
-      searchInput.oninput = function () {
-        populateDropdown(select.value);
-      };
+        var jumpBtn = document.createElement("button");
+        jumpBtn.textContent = "Warp Now";
+        styleNativeActionBtn(jumpBtn, theme, true);
+        jumpBtn.onclick = function () {
+          var target = jumpSelect.value;
+          if (!target) return;
+          if (jumpToPassage(target)) {
+            closeToolsModal();
+          }
+        };
 
-      modal.appendChild(top);
-      modal.appendChild(progressRow);
-      modal.appendChild(progressTrack);
-      modal.appendChild(chipBox);
-      modal.appendChild(searchInput);
-      modal.appendChild(pre);
-      document.body.appendChild(modal);
-      renderProgress();
-      populateDropdown(activePassage);
-    }
+        jumpBox.appendChild(jumpLabel);
+        jumpBox.appendChild(jumpSelect);
+        jumpBox.appendChild(jumpBtn);
 
-    function openCheatModal() {
-      var existing = document.getElementById("sc-cheat-modal");
-      if (existing) {
-        existing.remove();
-        return;
-      }
+        var progressRow = document.createElement("div");
+        progressRow.style.cssText =
+          "display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:" +
+          theme.muted + ";font-family:monospace;";
+        var progressMeta = document.createElement("span");
+        var resetBtn = document.createElement("button");
+        resetBtn.textContent = "Reset visited";
+        styleNativeActionBtn(resetBtn, theme, false);
+        resetBtn.style.padding = "3px 8px";
+        resetBtn.style.fontSize = "11px";
+        resetBtn.onclick = function () {
+          if (confirm("Reset visited passage progress for this game?")) {
+            resetVisited(activePassage);
+            renderProgress();
+            setStatus("Visited passages reset");
+          }
+        };
+        progressRow.appendChild(progressMeta);
+        progressRow.appendChild(resetBtn);
 
-      var vars = getVars();
-      if (!vars) {
-        statusEl.textContent = "Variables not ready";
-        return;
-      }
+        var progressTrack = document.createElement("div");
+        progressTrack.style.cssText =
+          "width:100%;height:6px;background:" + theme.cardBg + ";border-radius:3px;overflow:hidden;";
+        var progressFill = document.createElement("div");
+        progressFill.style.cssText = "height:100%;background:" + theme.accent + ";width:0%;";
+        progressTrack.appendChild(progressFill);
 
-      var modal = document.createElement("div");
-      modal.id = "sc-cheat-modal";
-      modal.style.cssText =
-        "position:fixed;inset:12px;z-index:99999;background:#16181d;color:#f1f3f5;" +
-        "border:1px solid #444;border-radius:8px;display:flex;flex-direction:column;gap:8px;padding:12px;font-family:monospace;";
+        var chipBox = document.createElement("div");
+        chipBox.style.cssText =
+          "max-height:110px;overflow:auto;padding:6px 8px;background:" + theme.cardBg + ";border:1px solid " + theme.border + ";" +
+          "border-radius:6px;display:flex;flex-wrap:wrap;gap:6px;font-size:11px;font-family:monospace;";
 
-      var header = document.createElement("div");
-      header.style.cssText = "display:flex;justify-content:space-between;align-items:center;";
-      header.textContent = "Edit SugarCube $vars";
+        var searchRow = document.createElement("div");
+        searchRow.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
 
-      var closeBtn = document.createElement("button");
-      closeBtn.textContent = "Close";
-      closeBtn.style.cssText = "padding:6px 10px;";
-      closeBtn.onclick = function () { modal.remove(); };
-      header.appendChild(closeBtn);
+        var viewSelect = document.createElement("select");
+        viewSelect.style.cssText =
+          "flex:1;min-width:140px;padding:6px;background:" + theme.cardBg + ";color:" + theme.text + ";" +
+          "border:1px solid " + theme.border + ";border-radius:6px;font-family:monospace;font-size:12px;";
 
-      var searchInput = document.createElement("input");
-      searchInput.type = "search";
-      searchInput.placeholder = "Filter variables...";
-      searchInput.style.cssText =
-        "width:100%;box-sizing:border-box;padding:6px 8px;background:#0e1014;color:#fff;" +
-        "border:1px solid #555;font-family:monospace;font-size:12px;";
+        var searchInput = document.createElement("input");
+        searchInput.type = "search";
+        searchInput.placeholder = "Search all passages...";
+        searchInput.style.cssText =
+          "flex:2;min-width:160px;padding:6px 8px;background:" + theme.cardBg + ";color:" + theme.text + ";" +
+          "border:1px solid " + theme.border + ";border-radius:6px;font-family:monospace;font-size:12px;";
 
-      var list = document.createElement("div");
-      list.style.cssText = "flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;";
+        searchRow.appendChild(viewSelect);
+        searchRow.appendChild(searchInput);
 
-      var rows = [];
-      Object.keys(vars).sort().forEach(function (key) {
-        var val = vars[key];
-        var t = typeof val;
-        if (t !== "number" && t !== "string" && t !== "boolean") return;
+        var pre = document.createElement("pre");
+        pre.style.cssText =
+          "flex:1;overflow:auto;margin:0;padding:10px;background:" + theme.cardBg + ";border:1px solid " + theme.border + ";" +
+          "border-radius:6px;white-space:pre-wrap;word-break:break-word;font-family:monospace;font-size:12px;";
 
-        var row = document.createElement("div");
-        row.style.cssText = "display:flex;align-items:center;gap:8px;";
-
-        var label = document.createElement("span");
-        label.textContent = "$" + key;
-        label.style.cssText = "flex:1;font-size:12px;word-break:break-word;";
-
-        var input;
-        if (t === "boolean") {
-          input = document.createElement("input");
-          input.type = "checkbox";
-          input.checked = val;
-          input.onchange = function () {
-            vars[key] = input.checked;
-            statusEl.textContent = "$" + key + " = " + vars[key];
-          };
-          row.appendChild(label);
-          row.appendChild(input);
-        } else if (t === "string") {
-          var listId = "sc-dl-" + key.replace(/[^a-zA-Z0-9_-]/g, "_");
-          var datalist = document.createElement("datalist");
-          datalist.id = listId;
-          collectStringSuggestions(key, val).forEach(function (optVal) {
-            var opt = document.createElement("option");
-            opt.value = optVal;
-            datalist.appendChild(opt);
+        function renderPassageText() {
+          var chosen = null;
+          for (var i = 0; i < passages.length; i++) {
+            if (passages[i].name === viewSelect.value) {
+              chosen = passages[i];
+              break;
+            }
+          }
+          if (!chosen) {
+            pre.textContent = "No matching passage.";
+            return;
+          }
+          var q = searchInput.value.trim().toLowerCase();
+          if (!q) {
+            pre.textContent = chosen.text;
+            return;
+          }
+          var matchedLines = chosen.text.split(/\r?\n/).filter(function (line) {
+            return line.toLowerCase().indexOf(q) !== -1;
           });
-
-          input = document.createElement("input");
-          input.type = "text";
-          input.setAttribute("list", listId);
-          input.value = val;
-          input.style.cssText =
-            "width:140px;padding:4px;background:#0e1014;color:#fff;border:1px solid #555;font-family:monospace;";
-          input.onchange = function () {
-            vars[key] = input.value;
-            statusEl.textContent = "$" + key + " = " + vars[key];
-          };
-          row.appendChild(label);
-          row.appendChild(input);
-          row.appendChild(datalist);
-        } else {
-          input = document.createElement("input");
-          input.type = "number";
-          input.value = String(val);
-          input.style.cssText =
-            "width:120px;padding:4px;background:#0e1014;color:#fff;border:1px solid #555;font-family:monospace;";
-          input.onchange = function () {
-            vars[key] = Number(input.value);
-            statusEl.textContent = "$" + key + " = " + vars[key];
-          };
-          row.appendChild(label);
-          row.appendChild(input);
+          pre.textContent = matchedLines.length
+            ? matchedLines.join("\n")
+            : "(No line matches inside \"" + chosen.name + "\"; matched passage title.)";
         }
 
-        list.appendChild(row);
-        rows.push({ key: key.toLowerCase(), row: row });
+        function populateDropdown(preferredName) {
+          var q = searchInput.value.trim().toLowerCase();
+          var filtered = passages.filter(function (p) {
+            return !q || p.name.toLowerCase().indexOf(q) !== -1 || p.text.toLowerCase().indexOf(q) !== -1;
+          });
+          viewSelect.innerHTML = "";
+          filtered.forEach(function (p) {
+            var opt = document.createElement("option");
+            opt.value = p.name;
+            opt.textContent = p.name;
+            viewSelect.appendChild(opt);
+          });
+          if (preferredName && filtered.some(function (p) { return p.name === preferredName; })) {
+            viewSelect.value = preferredName;
+          }
+          renderPassageText();
+        }
+
+        function renderProgress() {
+          var visited = readVisited();
+          var total = storyPassages.length || 1;
+          var seenCount = storyPassages.filter(function (p) { return visited.indexOf(p.name) !== -1; }).length;
+          var pct = Math.round((seenCount / total) * 100);
+          progressMeta.textContent =
+            "Passages: " + seenCount + "/" + total + " visited (" + pct + "%) | Now: " + (activePassage || "?");
+          progressFill.style.width = pct + "%";
+
+          chipBox.innerHTML = "";
+          storyPassages.forEach(function (p, idx) {
+            var chip = document.createElement("span");
+            var isCurrent = p.name === activePassage;
+            var isSeen = visited.indexOf(p.name) !== -1;
+            chip.textContent = (idx + 1) + ". " + p.name + (isCurrent ? " [HERE]" : isSeen ? " [✓]" : "");
+            chip.style.cssText =
+              "padding:2px 6px;border-radius:4px;cursor:pointer;border:1px solid " +
+              (isCurrent ? theme.accent : isSeen ? "#4c6ef5" : theme.border) +
+              ";color:" + (isCurrent ? theme.accent : isSeen ? theme.text : theme.muted) + ";";
+            chip.onclick = function () {
+              viewSelect.value = p.name;
+              jumpSelect.value = p.name;
+              renderPassageText();
+            };
+            chipBox.appendChild(chip);
+          });
+        }
+
+        viewSelect.onchange = function () {
+          jumpSelect.value = viewSelect.value;
+          renderPassageText();
+        };
+        searchInput.oninput = function () {
+          populateDropdown(viewSelect.value);
+        };
+
+        bodyArea.appendChild(jumpBox);
+        bodyArea.appendChild(progressRow);
+        bodyArea.appendChild(progressTrack);
+        bodyArea.appendChild(chipBox);
+        bodyArea.appendChild(searchRow);
+        bodyArea.appendChild(pre);
+        renderProgress();
+        populateDropdown(activePassage);
+      }
+
+      function switchTab(tabId) {
+        currentTab = tabId;
+        Object.keys(tabButtons).forEach(function (id) {
+          styleNativeActionBtn(tabButtons[id], theme, id === tabId);
+        });
+        if (tabId === "stats") renderStatsTab();
+        else if (tabId === "passages") renderPassagesTab();
+      }
+
+      tabDefs.forEach(function (t) {
+        var b = document.createElement("button");
+        b.textContent = t.label;
+        b.onclick = function () { switchTab(t.id); };
+        tabButtons[t.id] = b;
+        tabRow.appendChild(b);
       });
 
-      searchInput.oninput = function () {
-        var q = searchInput.value.trim().toLowerCase().replace(/^\$/, "");
-        rows.forEach(function (entry) {
-          entry.row.style.display = !q || entry.key.indexOf(q) !== -1 ? "flex" : "none";
-        });
-      };
-
-      modal.appendChild(header);
-      modal.appendChild(searchInput);
-      modal.appendChild(list);
-      document.body.appendChild(modal);
+      modal.appendChild(topBar);
+      modal.appendChild(tabRow);
+      modal.appendChild(bodyArea);
+      backdrop.appendChild(modal);
+      document.body.appendChild(backdrop);
+      switchTab(currentTab);
     }
 
-    var bar = document.createElement("div");
-    var barPos = readBarPos();
-    var collapsed = false;
-
-    var codeBtn = document.createElement("button");
-    codeBtn.textContent = "Show Code";
-    codeBtn.onclick = openCodeModal;
-
-    var cheatBtn = document.createElement("button");
-    cheatBtn.textContent = "Cheats";
-    cheatBtn.onclick = openCheatModal;
-
-    var statusEl = document.createElement("span");
-    statusEl.style.cssText = "margin-left:auto;color:#9be7a8;font-size:11px;";
-
-    var posBtn = document.createElement("button");
-    var toggleBtn = document.createElement("button");
-
-    var collapsibleItems = [codeBtn, cheatBtn, statusEl, posBtn];
-
-    function applyBarPosition() {
-      collapsibleItems.forEach(function (el) {
-        el.style.display = collapsed ? "none" : "";
-      });
-
-      if (collapsed) {
-        bar.style.cssText =
-          "position:fixed;right:12px;z-index:9999;background:#1e2026;color:#fff;" +
-          "padding:0;display:flex;align-items:center;border:1px solid #444;";
-        toggleBtn.style.cssText =
-          "background:transparent;color:#fff;border:none;padding:2px 10px;font-size:11px;line-height:1.2;cursor:pointer;";
-        document.body.style.paddingTop = "";
-        document.body.style.paddingBottom = "";
-        if (barPos === "bottom") {
-          bar.style.top = "";
-          bar.style.bottom = "0";
-          bar.style.borderBottom = "none";
-          bar.style.borderRadius = "6px 6px 0 0";
-          toggleBtn.textContent = "▲";
-        } else {
-          bar.style.bottom = "";
-          bar.style.top = "0";
-          bar.style.borderTop = "none";
-          bar.style.borderRadius = "0 0 6px 6px";
-          toggleBtn.textContent = "▼";
+    function injectSidebarButton() {
+      var menuCore = document.getElementById("menu-core");
+      if (!menuCore) {
+        if (!document.getElementById("sc-fallback-tools-btn")) {
+          var fb = document.createElement("button");
+          fb.id = "sc-fallback-tools-btn";
+          fb.textContent = "Tools";
+          fb.style.cssText =
+            "position:fixed;top:8px;right:8px;z-index:9998;padding:6px 12px;" +
+            "background:#252932;color:#f1f3f5;border:1px solid #555;border-radius:4px;font:13px Georgia,serif;cursor:pointer;";
+          fb.onclick = function () { openToolsModal("stats"); };
+          document.body.appendChild(fb);
         }
         return;
       }
 
-      bar.style.cssText =
-        "position:fixed;left:0;right:0;z-index:9999;background:#1e2026;color:#fff;" +
-        "padding:6px 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;";
-      toggleBtn.style.cssText = "";
-      toggleBtn.textContent = "Hide";
+      var fbOld = document.getElementById("sc-fallback-tools-btn");
+      if (fbOld) fbOld.remove();
 
-      var pad = (bar.offsetHeight + 8) + "px";
-      if (barPos === "bottom") {
-        bar.style.top = "";
-        bar.style.bottom = "0";
-        bar.style.borderBottom = "";
-        bar.style.borderTop = "1px solid #444";
-        document.body.style.paddingTop = "";
-        document.body.style.paddingBottom = pad;
-        posBtn.textContent = "Top";
-      } else {
-        bar.style.bottom = "";
-        bar.style.top = "0";
-        bar.style.borderTop = "";
-        bar.style.borderBottom = "1px solid #444";
-        document.body.style.paddingBottom = "";
-        document.body.style.paddingTop = pad;
-        posBtn.textContent = "Bottom";
+      if (!document.getElementById("menu-item-native-tools")) {
+        var li = document.createElement("li");
+        li.id = "menu-item-native-tools";
+
+        var link = document.createElement("a");
+        link.tabIndex = 0;
+        link.setAttribute("role", "button");
+        link.textContent = "Tools";
+        link.title = "Open SugarCube Tools (Stats, Passages & Skip to Passage)";
+        link.onclick = function (e) {
+          e.preventDefault();
+          openToolsModal("stats");
+        };
+        link.onkeydown = function (e) {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openToolsModal("stats");
+          }
+        };
+
+        li.appendChild(link);
+        menuCore.appendChild(li);
       }
     }
 
-    posBtn.onclick = function () {
-      barPos = barPos === "top" ? "bottom" : "top";
-      writeBarPos(barPos);
-      applyBarPosition();
-    };
-
-    toggleBtn.onclick = function () {
-      collapsed = !collapsed;
-      applyBarPosition();
-    };
-
-    collapsibleItems.forEach(function (el) {
-      bar.appendChild(el);
-    });
-    bar.appendChild(toggleBtn);
-    document.body.appendChild(bar);
-    applyBarPosition();
+    injectSidebarButton();
+    setInterval(function () {
+      var active = getActivePassage();
+      if (active) recordVisited(active);
+      injectSidebarButton();
+    }, 1500);
   }
 })();
